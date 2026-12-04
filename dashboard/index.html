@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="masthead-in">
+    <div>
+      <h1>Token Launch Radar</h1>
+      <p class="tagline">Pre-token protocols, ranked by what a launch could be worth — derived from the snapshot's own figures, never from a list of names.</p>
+    </div>
+    <div class="stamp">
+      <div class="stamp-row"><span>Snapshot</span><strong id="stamp-date">—</strong></div>
+      <div class="stamp-row"><span>Source</span><strong id="stamp-source">—</strong></div>
+      <div class="stamp-row"><span>Watchlist floor</span><strong id="stamp-floor">—</strong></div>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="stats" id="stats"></section>
+
+  <section class="panel method">
+    <h2>How the radar scores</h2>
+    <p>
+      A protocol that records no token has no market price, so the radar prices it from its peers.
+      Within each category, the protocols whose token already trades carry a market cap the market set
+      against their TVL; the <em>median</em> of that ratio is the multiple the market pays for a dollar of
+      TVL in that line of work. A pre-token protocol's implied value is its TVL times its category's
+      multiple, adjusted by three factors the snapshot also carries: its seven-day TVL growth
+      (clamped, so one wild week cannot carry a rank), how long it has run with no token recorded
+      (value accrues on a log curve), and how many chains it runs on. Protocols whose token already
+      trades are tracked below and <em>set aside, never ranked</em>: the radar exists to find the
+      launches that have not happened yet.
+    </p>
+    <div class="formula">implied value = TVL × category multiple × growth factor × age factor × chain factor</div>
+    <h3>Category multiples, measured from this snapshot's traded tokens</h3>
+    <div class="multiples" id="multiples"></div>
+  </section>
+
+  <section class="panel">
+    <div class="controls">
+      <input id="q" type="search" placeholder="Search name or slug…" aria-label="Search protocols">
+      <select id="cat" aria-label="Filter by category"><option value="">All categories</option></select>
+      <select id="chain" aria-label="Filter by chain"><option value="">All chains</option></select>
+      <select id="mintvl" aria-label="Minimum TVL">
+        <option value="0">Any TVL</option>
+        <option value="10000000">TVL ≥ $10M</option>
+        <option value="50000000">TVL ≥ $50M</option>
+        <option value="250000000">TVL ≥ $250M</option>
+      </select>
+      <div class="seg" role="group" aria-label="Board segment">
+        <button data-seg="all" class="on">All</button><button data-seg="watchlist">Watchlist</button><button data-seg="early">Early finds</button>
+      </div>
+      <select id="sort" aria-label="Sort rows">
+        <option value="rank">Sort: implied value</option>
+        <option value="tvl">Sort: TVL</option>
+        <option value="change">Sort: 7d change</option>
+        <option value="age">Sort: time tokenless</option>
+        <option value="multiple">Sort: category multiple</option>
+      </select>
+    </div>
+    <div class="count" id="count"></div>
+    <div class="tablewrap">
+      <table id="board">
+        <thead>
+          <tr>
+            <th class="num">#</th><th>Protocol</th><th>Category</th><th>Chains</th>
+            <th class="num">TVL</th><th class="num">7d</th><th class="num">Tokenless</th>
+            <th class="num">Multiple</th><th class="num">Implied value</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel detail" id="detail" hidden></section>
+
+  <section class="panel">
+    <h2>Already trading — tracked, not ranked</h2>
+    <p class="note">These protocols' tokens already trade, so they are not launches to find. The radar keeps them for one reason: their market caps against their TVL are the evidence the category multiples above are measured from. Largest by market cap:</p>
+    <div class="tablewrap">
+      <table id="live">
+        <thead><tr><th>Protocol</th><th>Symbol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Cap / TVL</th></tr></thead>
+        <tbody id="liverows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    <p>Built for make.fun's token launch radar bounty from a sealed DefiLlama snapshot. An implied value is this radar's own claim about what a launch could be worth if the protocol's record stayed as it is; it is not a prediction that a token will be issued, and it is not financial advice.</p>
+  </footer>
+</main>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
