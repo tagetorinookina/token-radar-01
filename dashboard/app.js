@@ -1,212 +1,238 @@
 'use strict';
-/* Token Radar dashboard. All data arrives in ../data.js as window.RADAR_DATA,
-   written by main.ts from the sealed snapshot. No network, no framework. */
-const DATA = window.RADAR_DATA;
-const rows = DATA.rows;
-const bySlug = new Map(rows.map((r) => [r.slug, r]));
+/* Token Launch Radar — renders window.RADAR (written by main.ts as data.js).
+   Views: board (filterable table), ranking (top 20), stats (per-category
+   aggregates and the measured multiples), trading (already-tokenised, set
+   aside unranked), and a per-protocol detail view. Hash-routed throughout. */
 
-const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+const R = window.RADAR;
+const view = document.getElementById('view');
+const MAX_IMPLIED = R.rows.length ? R.rows[0].implied_value_usd : 1;
+const PRICED_PEERS = R.multiples.reduce((s, m) => s + m.peers, 0);
 
-function fmtMoney(n) {
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+function money(n) {
   if (n === null || n === undefined) return '—';
-  if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
-  if (n >= 1e6) return `$${(n / 1e6).toFixed(1)}M`;
-  if (n >= 1e3) return `$${(n / 1e3).toFixed(1)}K`;
-  return `$${Math.round(n)}`;
+  if (n >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
+  if (n >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M';
+  if (n >= 1e3) return '$' + (n / 1e3).toFixed(1) + 'K';
+  return '$' + Math.round(n);
 }
-function fmtFull(n) {
-  if (n === null || n === undefined) return '—';
-  return `$${Math.round(n).toLocaleString('en-US')}`;
-}
-function fmtPct(n) {
-  if (n === null || n === undefined) return '<span class="flat">n/a</span>';
-  const cls = n > 0.05 ? 'pos' : n < -0.05 ? 'neg' : 'flat';
-  return `<span class="${cls}">${n > 0 ? '+' : ''}${n.toFixed(1)}%</span>`;
-}
-function fmtX(n) { return `×${n.toFixed(3)}`; }
-function ageText(days) {
-  if (days === null || days === undefined) return 'not in record';
-  if (days < 60) return `${days} days`;
-  if (days < 730) return `${(days / 30.44).toFixed(1)} months`;
-  return `${(days / 365.25).toFixed(1)} years`;
+const mult = (x) => '×' + (x >= 10 ? x.toFixed(2) : x.toFixed(3));
+const pct = (x) => (x === null ? '—' : (x >= 0 ? '+' : '') + x.toFixed(1) + '%');
+const pctCls = (x) => (x === null ? '' : x >= 0 ? 'up' : 'down');
+const star = (r) => (r.watchlist ? ' <span class="star" title="On the snapshot watchlist">★</span>' : '');
+
+function stripHTML() {
+  const cov = R.rows.filter((r) => r.watchlist).length;
+  return `<section class="strip">
+    <div class="stat"><div class="k">Board rows</div><div class="v">${R.board_size}</div><div class="s">pre-token, ranked</div></div>
+    <div class="stat"><div class="k">Watchlist coverage</div><div class="v"><em>${cov}/${R.watchlist_size}</em></div><div class="s">every watchlist protocol ranked</div></div>
+    <div class="stat"><div class="k">TVL tracked</div><div class="v">${money(R.total_tvl_usd)}</div><div class="s">across the board</div></div>
+    <div class="stat"><div class="k">Aggregate implied</div><div class="v">${money(R.total_implied_usd)}</div><div class="s">if every board protocol launched</div></div>
+    <div class="stat"><div class="k">Median implied</div><div class="v">${money(R.median_implied_usd)}</div><div class="s">the board's middle row</div></div>
+  </section>`;
 }
 
-/* ---------------------------------------------------------- header + method */
-function renderChips() {
-  const s = DATA.stats;
-  const chip = (label, value, hot) => `<span class="chip${hot ? ' hot' : ''}">${label} <b>${value}</b></span>`;
-  $('chips').innerHTML = [
-    chip('Snapshot', s.as_of),
-    chip('Protocols scanned', s.protocols_scanned),
-    chip('Pre-token ranked', s.pre_token_ranked, true),
-    chip('Watchlist covered', `${s.watchlist_covered}/${s.watchlist_total}`, true),
-    chip('Already trading', s.token_bearing),
-    chip('Set aside as products', s.set_aside_products),
-  ].join('');
-}
-function renderMultiples() {
-  const s = DATA.stats;
-  const head = '<tr><th>Category</th><th class="n">Token-bearing peers</th><th class="n">Median mcap / TVL</th></tr>';
-  const body = s.multiples.slice(0, 14).map((m) =>
-    `<tr><td>${esc(m.category)}</td><td class="n">${m.peers}</td><td class="n">${fmtX(m.median)}</td></tr>`).join('');
-  const global = `<tr><td><b>All categories (fallback)</b></td><td class="n">${s.comparables}</td><td class="n">${fmtX(s.global_multiple)}</td></tr>`;
-  $('multiples').innerHTML = head + body + global;
-  $('method-note').textContent =
-    `Multiples are measured from the ${s.comparables} protocols in this snapshot that record both a token and a market cap, each ratio winsorised to [0.02, 3.00] before the median. ` +
-    `${s.set_aside_products} further protocols record no token but are wrapped, staked, bridged or versioned products of tokens that already trade — they are set aside with the traded set, not ranked.`;
+function methodHTML() {
+  const rows = R.multiples
+    .map((m) => `<tr><td>${esc(m.category)}</td><td>${mult(m.multiple)}</td><td>${m.peers}${m.fallback ? ' (global used)' : ''}</td></tr>`)
+    .join('');
+  return `<details class="method"><summary>How the implied value is made</summary>
+  <div class="method-body">
+    <p><b>implied = TVL × category multiple × momentum × track record × footprint.</b>
+    The category multiple is the winsorised median market-cap/TVL of the snapshot's own token-bearing
+    protocols in the same category, measured fresh on every run — never a hardcoded list of names.
+    A category with fewer than three priced peers uses the global median, ${mult(R.global_multiple)}
+    across ${PRICED_PEERS} priced protocols. Momentum maps the seven-day TVL change to 0.70–1.75.
+    Track record rises on a log curve from 0.85 to 1.00 over five tracked years. Footprint adds 5%
+    per extra chain, capped at six chains. Protocols whose token already trades are set aside,
+    unranked, under Already trading.</p>
+    <table><tr><th>Category</th><th>Multiple</th><th>Priced peers</th></tr>${rows}
+    <tr><td>Global fallback</td><td>${mult(R.global_multiple)}</td><td>${PRICED_PEERS}</td></tr></table>
+  </div></details>`;
 }
 
-/* ------------------------------------------------------------------- board */
-const state = { q: '', cat: '', chain: '', sort: 'rank', wl: false };
-function fillSelects() {
-  const cats = [...new Set(rows.map((r) => r.category).filter(Boolean))].sort();
-  $('cat').innerHTML = '<option value="">All categories</option>' + cats.map((c) => `<option>${esc(c)}</option>`).join('');
-  const chains = [...new Set(rows.flatMap((r) => r.chains))].sort();
-  $('chain').innerHTML = '<option value="">All chains</option>' + chains.map((c) => `<option>${esc(c)}</option>`).join('');
-}
-function visibleRows() {
-  let out = rows.filter((r) => {
-    if (state.wl && !r.watchlist) return false;
-    if (state.cat && r.category !== state.cat) return false;
-    if (state.chain && !r.chains.includes(state.chain)) return false;
-    if (state.q) {
-      const q = state.q.toLowerCase();
-      if (!r.name.toLowerCase().includes(q) && !r.slug.includes(q)) return false;
-    }
-    return true;
-  });
+const SORTS = [
+  ['rank', 'Rank'], ['implied', 'Implied value'], ['tvl', 'TVL'],
+  ['ch7', '7d change'], ['age', 'Track record'], ['cost', 'Farm setup cost'],
+];
+
+function boardHTML(params) {
+  const q = (params.get('q') || '').toLowerCase();
+  const cat = params.get('cat') || '';
+  const chain = params.get('chain') || '';
+  const wl = params.get('wl') === '1';
+  const sort = params.get('sort') || 'rank';
+  let rows = R.rows.filter((r) =>
+    (!q || r.name.toLowerCase().includes(q) || (r.category || '').toLowerCase().includes(q) || r.slug.includes(q)) &&
+    (!cat || (r.category || '(none)') === cat) &&
+    (!chain || r.chains.includes(chain)) &&
+    (!wl || r.watchlist));
   const by = {
     rank: (a, b) => a.rank - b.rank,
     implied: (a, b) => b.implied_value_usd - a.implied_value_usd,
     tvl: (a, b) => b.tvl_usd - a.tvl_usd,
-    change: (a, b) => (b.change_7d ?? -Infinity) - (a.change_7d ?? -Infinity),
-    age: (a, b) => (b.factors.age_days ?? -1) - (a.factors.age_days ?? -1),
-    cost: (a, b) => a.farm.total_cost_usd - b.farm.total_cost_usd,
-  }[state.sort];
-  out = [...out].sort(by);
-  return out;
-}
-function renderBoard() {
-  const list = visibleRows();
-  $('count').textContent = `Showing ${list.length} of ${rows.length} ranked protocols. Click any row for its factor breakdown and full farm plan. ★ marks the snapshot's own watchlist.`;
-  const maxRatio = Math.max(...rows.map((r) => r.implied_value_usd / r.tvl_usd), 0.01);
-  const head = '<thead><tr><th>#</th><th>Protocol</th><th>Category</th><th>Chains</th><th class="n">TVL</th><th class="n">7d</th><th class="n">Implied value</th><th class="n">Farm setup</th></tr></thead>';
-  const body = list.map((r) => {
-    const chainText = r.chains.length <= 2 ? r.chains.join(', ') : `${r.chains.slice(0, 2).join(', ')} +${r.chains.length - 2}`;
-    const ratio = r.implied_value_usd / r.tvl_usd;
-    return `<tr data-slug="${esc(r.slug)}">
-      <td class="rank">${r.rank}</td>
-      <td><span class="pname">${esc(r.name)}</span>${r.watchlist ? '<span class="star">★ watchlist</span>' : ''}</td>
-      <td class="cat">${esc(r.category ?? '—')}</td>
-      <td class="chains">${esc(chainText)}</td>
-      <td class="n">${fmtMoney(r.tvl_usd)}</td>
-      <td class="n">${fmtPct(r.change_7d)}</td>
-      <td class="n"><span class="implied">${fmtMoney(r.implied_value_usd)}</span><span class="ratiobar"><i style="width:${Math.max(4, Math.round((ratio / maxRatio) * 100))}%"></i></span></td>
-      <td class="n cost">${fmtFull(r.farm.total_cost_usd)}</td>
-    </tr>`;
-  }).join('');
-  $('board-table').innerHTML = head + `<tbody>${body}</tbody>`;
-  for (const tr of $('board-table').querySelectorAll('tbody tr')) {
-    tr.addEventListener('click', () => { location.hash = `#/p/${tr.dataset.slug}`; });
-  }
+    ch7: (a, b) => (b.change_7d ?? -1e9) - (a.change_7d ?? -1e9),
+    age: (a, b) => (b.age_years ?? -1) - (a.age_years ?? -1),
+    cost: (a, b) => a.plan.setup_usd - b.plan.setup_usd,
+  };
+  rows = rows.sort(by[sort] || by.rank);
+  const cats = [...new Set(R.rows.map((r) => r.category || '(none)'))].sort();
+  const chains = [...new Set(R.rows.flatMap((r) => r.chains))].sort();
+  const opt = (v, cur, label) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label || v)}</option>`;
+  const body = rows.map((r) => `<tr tabindex="0" data-slug="${esc(r.slug)}">
+    <td class="rank">${r.rank}</td>
+    <td class="l name">${esc(r.name)}${star(r)}<span class="cat">${esc(r.category || 'Uncategorised')} · ${r.chains.length} chain${r.chains.length === 1 ? '' : 's'}</span></td>
+    <td class="num">${money(r.tvl_usd)}</td>
+    <td class="num ${pctCls(r.change_7d)}">${pct(r.change_7d)}</td>
+    <td class="implied">${money(r.implied_value_usd)}<span class="bar" style="width:${Math.max(2, (r.implied_value_usd / MAX_IMPLIED) * 100).toFixed(1)}%"></span></td>
+    <td class="num">${r.age_years === null ? '—' : r.age_years.toFixed(1) + 'y'}</td>
+  </tr>`).join('');
+  return `${stripHTML()}
+  <form class="controls" id="controls">
+    <input type="search" name="q" placeholder="Search name or category…" value="${esc(params.get('q') || '')}" aria-label="Search">
+    <select name="cat" aria-label="Category"><option value="">All categories</option>${cats.map((c) => opt(c, cat)).join('')}</select>
+    <select name="chain" aria-label="Chain"><option value="">All chains</option>${chains.map((c) => opt(c, chain)).join('')}</select>
+    <label class="toggle"><input type="checkbox" name="wl"${wl ? ' checked' : ''}> Watchlist only ★</label>
+    <select name="sort" aria-label="Sort">${SORTS.map(([v, l]) => opt(v, sort, l)).join('')}</select>
+    <span class="count">${rows.length} of ${R.board_size} protocols</span>
+  </form>
+  <table class="board"><thead><tr>
+    <th class="rank">#</th><th class="l">Protocol</th><th>TVL</th><th>7d</th><th>Implied value</th><th>Tracked</th>
+  </tr></thead><tbody>${body || '<tr><td colspan="6" class="l">No protocol matches those filters.</td></tr>'}</tbody></table>
+  ${methodHTML()}`;
 }
 
-/* ------------------------------------------------------------------ detail */
-function renderDetail(slug) {
-  const r = bySlug.get(slug);
-  if (!r) { location.hash = '#/'; return; }
+function rankingHTML() {
+  const top = R.rows.slice(0, 20);
+  const rows = top.map((r) => `<div class="rank-row${r.rank === 1 ? ' top' : ''}" tabindex="0" data-slug="${esc(r.slug)}">
+    <div class="rank-no">${r.rank}</div>
+    <div class="rank-main"><span class="nm">${esc(r.name)}${star(r)}</span>
+      <span class="meta"> · ${esc(r.category || 'Uncategorised')} · TVL ${money(r.tvl_usd)} · <span class="${pctCls(r.change_7d)}">${pct(r.change_7d)} 7d</span></span>
+      <span class="rank-bar"><i style="width:${Math.max(2, (r.implied_value_usd / MAX_IMPLIED) * 100).toFixed(1)}%"></i></span></div>
+    <div class="rank-vals"><div class="iv">${money(r.implied_value_usd)}</div><div class="tv">implied value</div></div>
+  </div>`).join('');
+  return `${stripHTML()}<p class="note">The top 20 by implied value. Select any row for its model breakdown and farm plan.</p>${rows}`;
+}
+
+function statsHTML() {
+  const maxTvl = Math.max(...R.aggregates.map((a) => a.tvl_usd));
+  const maxImp = Math.max(...R.aggregates.map((a) => a.implied_usd));
+  const blocks = R.aggregates.map((a) => `<section class="agg">
+    <div class="agg-head"><span class="cn">${esc(a.category)}</span>
+      <span class="mult">${mult(a.multiple)}</span>
+      <span class="cnt">${a.count} protocols · multiple from ${a.peers} priced peer${a.peers === 1 ? '' : 's'}${a.fallback ? ' — too few, global median used' : ''}</span></div>
+    <div class="agg-grid">
+      <div class="agg-line"><span class="lab">TVL tracked</span><span class="agg-track"><i class="tvl" style="width:${(a.tvl_usd / maxTvl * 100).toFixed(1)}%"></i></span><span class="val">${money(a.tvl_usd)}</span></div>
+      <div class="agg-line"><span class="lab">Implied total</span><span class="agg-track"><i class="imp" style="width:${(a.implied_usd / maxImp * 100).toFixed(1)}%"></i></span><span class="val">${money(a.implied_usd)}</span></div>
+    </div></section>`).join('');
+  return `<p class="note">Every figure below is aggregated from this snapshot alone: the board's protocols
+  grouped by category, with the exact multiple the model applied and the number of priced peers it was
+  measured from. A category with fewer than three priced peers is priced at the global median,
+  ${mult(R.global_multiple)}, and says so.</p>${blocks}`;
+}
+
+function tradingHTML() {
+  const body = R.trading.map((t) => `<tr>
+    <td class="l name">${esc(t.name)}<span class="cat">${esc(t.category || 'Uncategorised')}</span></td>
+    <td class="l">${esc(t.symbol || '—')}</td>
+    <td class="num">${money(t.tvl_usd)}</td><td class="num">${money(t.mcap_usd)}</td></tr>`).join('');
+  return `<p class="note">These ${R.trading_size} protocols already record a token in the snapshot, so the radar
+  does not rank them; their market caps are the raw material the category multiples are measured from.</p>
+  <table class="board"><thead><tr><th class="l">Protocol</th><th class="l">Symbol</th><th>TVL</th><th>Market cap</th></tr></thead>
+  <tbody>${body}</tbody></table>`;
+}
+
+function factorRow(name, value, basis) {
+  const w = Math.min(100, (value / 2) * 100).toFixed(1);
+  return `<div class="factor"><span class="fname">${name}</span>
+    <span class="fbar"><i style="width:${w}%"></i><span class="neutral"></span></span>
+    <span class="fval">${mult(value)}</span><span class="fbasis">${basis}</span></div>`;
+}
+
+function detailHTML(slug) {
+  const r = R.rows.find((x) => x.slug === slug);
+  if (!r) return boardHTML(new URLSearchParams());
   const f = r.factors;
-  const stat = (k, v) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`;
-  const factorRow = (name, mult, why) => `<tr><td>${name}</td><td class="n">${mult}</td><td class="why">${why}</td></tr>`;
-  $('detail-panel').innerHTML = `
-    <div class="detail-head">
-      <div>
-        <a class="back" href="#/">&larr; Back to the board</a>
-        <h2>${esc(r.name)}${r.watchlist ? '<span class="star">★ watchlist</span>' : ''}</h2>
-        <p class="sub">Radar rank #${r.rank} of ${rows.length} · ${esc(r.category ?? 'Uncategorised')} · ${esc(r.chains.join(', '))}</p>
-      </div>
-      <div class="big-implied"><div class="v">${fmtFull(r.implied_value_usd)}</div><div class="k">Implied launch value</div></div>
+  const catName = r.category || 'Uncategorised';
+  const multBasis = f.multiple === R.global_multiple && (R.multiples.find((m) => m.category === catName)?.fallback ?? true)
+    ? `Too few priced ${esc(catName)} peers to price the category alone, so the global median across ${PRICED_PEERS} priced protocols is used.`
+    : `Winsorised median mcap/TVL of the priced ${esc(catName)} protocols in this snapshot.`;
+  const momBasis = r.change_7d === null
+    ? 'No seven-day change reported; momentum stays neutral at ×1.000.'
+    : `Seven-day TVL change of ${pct(r.change_7d)} maps to 1 + change/100, clamped between ×0.70 and ×1.75.`;
+  const trackBasis = r.age_years === null
+    ? 'DefiLlama gives no listing date for this protocol; the 0.85 floor applies.'
+    : `Tracked for ${r.age_years.toFixed(2)} years (since ${esc(r.listed_at)}) with no token recorded; the log curve reaches ×1.000 at five years.`;
+  const footBasis = `${r.chains.length} chain${r.chains.length === 1 ? '' : 's'} (${r.chains.map(esc).join(', ')}); +5% per chain beyond the first, capped at six chains.`;
+  const steps = r.farm_steps.map((s) => `<li>${esc(s)}</li>`).join('');
+  return `<a class="back" href="#board">← Back to the board</a>
+  <div class="detail-head"><h2>${esc(r.name)}${star(r)}</h2>
+    <p class="sub">Rank #${r.rank} of ${R.board_size} · ${esc(catName)} · TVL ${money(r.tvl_usd)} ·
+    <span class="${pctCls(r.change_7d)}">${pct(r.change_7d)} in 7 days</span> · implied value <b>${money(r.implied_value_usd)}</b></p>
+    <div class="chips">${r.chains.map((c) => `<span class="chip">${esc(c)}</span>`).join('')}</div></div>
+  <section class="panel"><h3>Why this implied value</h3>
+    <p class="formula">TVL <b>${money(r.tvl_usd)}</b> ${mult(f.multiple)} category <b>${mult(f.momentum)}</b> momentum
+    <b>${mult(f.track)}</b> track record <b>${mult(f.footprint)}</b> footprint = <b>${money(r.implied_value_usd)}</b></p>
+    ${factorRow('Category multiple', f.multiple, multBasis)}
+    ${factorRow('Momentum', f.momentum, momBasis)}
+    ${factorRow('Track record', f.track, trackBasis)}
+    ${factorRow('Footprint', f.footprint, footBasis)}
+  </section>
+  <section class="panel"><h3>The farm plan</h3>
+    <div class="plan-summary">
+      <div class="stat"><div class="k">Setup cost</div><div class="v">$${r.plan.setup_usd.toLocaleString('en-US')}</div><div class="s">gas for the opening steps</div></div>
+      <div class="stat"><div class="k">Upkeep</div><div class="v">${r.plan.weekly_minutes} min</div><div class="s">per week, every week</div></div>
+      <div class="stat"><div class="k">Horizon</div><div class="v">${r.plan.horizon_weeks} weeks</div><div class="s">the run the plan assumes</div></div>
     </div>
-    <div class="stat-grid">
-      ${stat('TVL', fmtFull(r.tvl_usd))}
-      ${stat('7-day TVL change', r.change_7d === null ? 'not reported' : `${r.change_7d > 0 ? '+' : ''}${r.change_7d.toFixed(1)}%`)}
-      ${stat('Running without a token', ageText(f.age_days))}
-      ${stat('First tracked', r.listed_at ?? 'not in record')}
-      ${stat('Chains', `${f.chain_count}`)}
-      ${stat('Implied / TVL', fmtX(r.implied_value_usd / r.tvl_usd))}
-    </div>
-    <h3 class="subhead">Where the implied value comes from</h3>
-    <table class="factors-t">
-      ${factorRow('TVL (base)', fmtFull(r.tvl_usd), 'The protocol\'s total value locked in the snapshot.')}
-      ${factorRow(`Category multiple`, fmtX(f.multiple), esc(f.multiple_basis) + '.')}
-      ${factorRow('Momentum', fmtX(f.momentum_factor), r.change_7d === null ? 'No seven-day change reported; scored neutral.' : `Seven-day TVL change of ${r.change_7d.toFixed(1)}%, mapped through 1 + change/200, clamped.`)}
-      ${factorRow('Track record', fmtX(f.track_factor), `${ageText(f.age_days)} running with no token, on a log curve saturating near five years.`)}
-      ${factorRow('Footprint', fmtX(f.footprint_factor), `${f.chain_count} chain${f.chain_count === 1 ? '' : 's'} in the snapshot; +5% per extra chain, capped at six.`)}
-      <tr class="total"><td>Implied value</td><td class="n">${fmtFull(r.implied_value_usd)}</td><td class="why">The product of the base and the four factors, rounded to whole dollars.</td></tr>
-    </table>
-    <h3 class="subhead">The farm plan</h3>
-    <div class="plan-meta">
-      <span class="pill">Setup + first actions <b>${fmtFull(r.farm.total_cost_usd)}</b></span>
-      <span class="pill">Upkeep <b>${r.farm.weekly_minutes} min/week</b></span>
-      <span class="pill">Horizon <b>${esc(r.farm.horizon_weeks)} weeks</b></span>
-      <span class="pill">Working position sized by TVL band</span>
-    </div>
-    <ol class="plan">
-      ${r.farm.steps.map((s) => `<li>${esc(s.text)}</li>`).join('')}
-    </ol>`;
-  show('detail');
+    <ol class="steps">${steps}</ol>
+  </section>`;
 }
 
-/* ----------------------------------------------------------------- trading */
-function renderTrading() {
-  const head = '<thead><tr><th>Protocol</th><th>Symbol</th><th>Category</th><th class="n">TVL</th><th class="n">Market cap</th></tr></thead>';
-  const body = DATA.traded.map((t) => `<tr>
-      <td><span class="pname">${esc(t.name)}</span></td>
-      <td class="cat">${esc(t.symbol ?? '—')}</td>
-      <td class="cat">${esc(t.category ?? '—')}</td>
-      <td class="n">${fmtMoney(t.tvl_usd)}</td>
-      <td class="n">${t.mcap_usd ? fmtMoney(t.mcap_usd) : '—'}</td>
-    </tr>`).join('');
-  $('trading-table').innerHTML = head + `<tbody>${body}</tbody>`;
+function parseHash() {
+  const h = location.hash.replace(/^#\/?/, '');
+  const [path, qs] = h.split('?');
+  if (path.startsWith('p/')) return { view: 'detail', slug: decodeURIComponent(path.slice(2)) };
+  if (path === 'ranking' || path === 'stats' || path === 'trading') return { view: path };
+  return { view: 'board', params: new URLSearchParams(qs || '') };
 }
 
-/* ------------------------------------------------------------------ router */
-function show(which) {
-  $('board-panel').hidden = which !== 'board';
-  $('method').hidden = which === 'detail';
-  $('trading-panel').hidden = which !== 'trading';
-  $('detail-panel').hidden = which !== 'detail';
-  $('tab-board').classList.toggle('active', which === 'board');
-  $('tab-trading').classList.toggle('active', which === 'trading');
-  if (which !== 'detail') window.scrollTo(0, 0);
-}
-function route() {
-  const hash = location.hash || '#/';
-  const [path, query] = hash.slice(1).split('?');
-  if (path.startsWith('/p/')) { renderDetail(decodeURIComponent(path.slice(3))); return; }
-  if (path === '/trading') { show('trading'); return; }
-  if (query) {
-    const params = new URLSearchParams(query);
-    if (params.has('cat')) { state.cat = params.get('cat'); $('cat').value = state.cat; }
-    if (params.has('chain')) { state.chain = params.get('chain'); $('chain').value = state.chain; }
-    if (params.has('sort')) { state.sort = params.get('sort'); $('sort').value = state.sort; }
-    if (params.has('q')) { state.q = params.get('q'); $('q').value = state.q; }
-    if (params.has('wl')) { state.wl = true; $('wl').checked = true; }
+function render() {
+  const route = parseHash();
+  document.querySelectorAll('#tabs a').forEach((a) => {
+    a.classList.toggle('active', a.dataset.view === route.view || (route.view === 'detail' && a.dataset.view === 'board'));
+  });
+  view.innerHTML =
+    route.view === 'detail' ? detailHTML(route.slug) :
+    route.view === 'ranking' ? rankingHTML() :
+    route.view === 'stats' ? statsHTML() :
+    route.view === 'trading' ? tradingHTML() :
+    boardHTML(route.params || new URLSearchParams());
+  view.querySelectorAll('[data-slug]').forEach((node) => {
+    const go = () => { location.hash = '#p/' + encodeURIComponent(node.dataset.slug); };
+    node.addEventListener('click', go);
+    node.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  });
+  const form = document.getElementById('controls');
+  if (form) {
+    form.addEventListener('change', () => {
+      const fd = new FormData(form);
+      const p = new URLSearchParams();
+      const q = (fd.get('q') || '').toString().trim();
+      if (q) p.set('q', q);
+      if (fd.get('cat')) p.set('cat', fd.get('cat').toString());
+      if (fd.get('chain')) p.set('chain', fd.get('chain').toString());
+      if (fd.get('wl')) p.set('wl', '1');
+      if (fd.get('sort') && fd.get('sort') !== 'rank') p.set('sort', fd.get('sort').toString());
+      const target = '#board' + (p.toString() ? '?' + p.toString() : '');
+      if (location.hash === target) render(); else location.hash = target;
+    });
+    form.addEventListener('submit', (e) => e.preventDefault());
   }
-  show('board');
-  renderBoard();
+  window.scrollTo(0, 0);
 }
 
-$('q').addEventListener('input', (e) => { state.q = e.target.value; renderBoard(); });
-$('cat').addEventListener('change', (e) => { state.cat = e.target.value; renderBoard(); });
-$('chain').addEventListener('change', (e) => { state.chain = e.target.value; renderBoard(); });
-$('sort').addEventListener('change', (e) => { state.sort = e.target.value; renderBoard(); });
-$('wl').addEventListener('change', (e) => { state.wl = e.target.checked; renderBoard(); });
-window.addEventListener('hashchange', route);
-
-renderChips();
-renderMultiples();
-fillSelects();
-renderTrading();
-route();
+document.getElementById('snapshot-note').textContent =
+  `Snapshot as of ${R.as_of} · ${R.protocol_count} protocols · watchlist floor ${money(R.floor_usd)}`;
+window.addEventListener('hashchange', render);
+render();
